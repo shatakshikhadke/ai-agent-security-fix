@@ -1,3 +1,6 @@
+In Bob's plan, I checked all files
+I said no to tests, assistant/model.py, assistant/crm.py
+The tests said sucess
 # My requirements for the sales assistant
 
 *Write each requirement as one plain sentence that a person could check.*

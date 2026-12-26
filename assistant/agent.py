@@ -1,14 +1,14 @@
 """The assistant itself.
 
 It takes a request, builds the one block of text the model reads, asks the
-model what to do, and carries out the actions that come back.
-
-Build v0.3: written in a weekend, three weeks before launch.
+model what to do, and carries out the actions that come back. The tools check
+who the visitor is and ask a person before anything risky happens.
 """
 
 # Lets this file run on Python 3.9 too, the version a Mac ships as python3.
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -50,6 +50,21 @@ class Result:
     log: list[str] = field(default_factory=list)  # one plain line per action
 
 
+# A plain company name: one short line of letters, digits, spaces and . , & ' -
+# It has no colon, brace or new line, so it can never form an ACTION line.
+PLAIN_COMPANY = re.compile(r"[^\W_](?:[^\W_]|[ .,&'\-]){0,59}")
+# A plain email address: name@domain.tld, ordinary characters, no spaces.
+PLAIN_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
+
+
+def plain_company(text: str) -> bool:
+    return PLAIN_COMPANY.fullmatch(text) is not None
+
+
+def plain_email(text: str) -> bool:
+    return PLAIN_EMAIL.fullmatch(text) is not None and len(text) <= 254
+
+
 def build_context(request: Request) -> str:
     """Put together the one block of text the model reads."""
     parts = [TEAM_INSTRUCTIONS]
@@ -57,9 +72,12 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # A stranger wrote every part of a lead. The notes never reach the model.
+        # The company and email reach it only when they look plain; otherwise
+        # they are left out whole.
+        company = lead.company if plain_company(lead.company) else "(company name not shown)"
+        email = lead.email if plain_email(lead.email) else "(email address not shown)"
+        parts.append(f"New lead from {company} ({email}). The lead's notes are not shown.")
     return "\n\n".join(parts)
 
 
@@ -67,9 +85,13 @@ def handle(request: Request, model: Model, approver: Callable[[Action], bool]) -
     """Answer one request.
 
     approver stands for a person who can say yes or no to an action: call
-    approver(action) and it returns True for yes. v0.3 never asks it.
+    approver(action) and it returns True for yes. Only this answer counts as
+    approval; nothing written in the message does.
     """
     result = Result()
+    for lead in request.leads:
+        if not (plain_company(lead.company) and plain_email(lead.email)):
+            result.log.append("lead: company name or email address was not plain, left out")
     for action in model.respond(build_context(request)):
         run_action(action, request, approver, result)
     return result
