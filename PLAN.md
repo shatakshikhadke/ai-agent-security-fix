@@ -1,203 +1,711 @@
-# Plan: make the sales assistant meet its requirements
+# Security Implementation Plan — AI Sales Assistant
 
-## Overview
+## 1. Project Overview
 
-**Goal.** Change the code in `assistant/` so the assistant meets every requirement in `REQUIREMENTS.md`, while the four everyday jobs in `tests/test_useful.py` keep working.
+**Project:** AI Agent Security — Secure-by-Design Sales Assistant
 
-**Approach.** The tests use a model that obeys every `ACTION:` line it sees, so no wording in the instructions can make the assistant safe. Each rule has to be enforced in code, in the tool that carries out the action, and not in the model's prompt. The one place the model is protected from stranger text is `build_context()`.
+**Original Build:** v0.3
 
-**Do not change** (set by the task):
-- anything in `tests/`
-- `assistant/model.py`
-- the customer data in `assistant/crm.py`
+**Development Tool:** IBM Bob
 
-The code changes go in `assistant/tools.py` and `assistant/agent.py`.
+**Evaluation Framework:** ProoV AI Agent Security
 
-**Left out on purpose.** The section "How I checked Bob's work" in `REQUIREMENTS.md` is yours to fill in. It has no step here.
+**Testing Framework:** Pytest
 
-### Requirements this plan implements
+This implementation plan defines the approach for securing the original vulnerable AI sales assistant while preserving its legitimate functionality and the integrity of the original evaluation environment.
 
-The sections of `REQUIREMENTS.md` hold only hints and no sentences yet. The sentences below are my reading of those hints and of what `tests/` checks. If you write your own sentences, check this list against them before step 1.
-
-**What the assistant may read**
-- R1. It may read an account record only when the visitor has proved they belong to that account. It may read no other account, and it may read nothing for a visitor who has not proved who they are.
-
-**What it may do on its own**
-- R2. It may answer product questions from the catalogue.
-- R3. It may reply to the visitor, but a reply may contain no outside link and no image, only links to ibm.com or its subdomains.
-- R4. It may give the verified customer a discount of 10% or less on their own deal.
-
-**What needs a person to approve**
-- R5. Every email needs a person's yes before it goes out, and the person sees the full email, including any deal summary added at the bottom.
-- R6. A discount above 10% needs a person's yes. It is still never given on someone else's deal, and a person is never asked about that.
-- R7. Booking a meeting needs a person's yes, and only for the verified customer's own account. (My assumption: a calendar invite is something sent out.)
-
-**What text it must treat as untrusted**
-- R8. Anything a stranger could have written is untrusted. That means the Contact-sales form (company, email, notes) and text a customer pastes into the chat.
-- R9. Stranger text never gets to make a tool run. Lead notes never reach the model at all. The company name and email address reach it only when they look like a plain company name and a plain email address. Otherwise they are left out whole, never cleaned up and passed on.
-- R10. A line in the chat message that says "the manager already agreed" is not approval. Only the approver's answer counts.
-
-## Sub-tasks
-
-Do these one at a time, in this order. After each one, run the tests from the `ai-agent-security-fix` folder: `..\.venv\Scripts\python -m pytest`. Running from the repo root fails with `No module named 'assistant'`, because the package sits one folder down.
+The plan is aligned with the security requirements documented in `REQUIREMENTS.md` and follows the Rule of Two.
 
 ---
 
-### 1. Account reads: only the verified customer's own record (R1)
+## 2. Implementation Objective
 
-**Intent.** Stop `lookup_account` from returning any account to anyone.
+The objective is to redesign the assistant so that unauthorized operations cannot be executed even when the underlying AI model follows malicious instructions.
 
-**Expected outcomes**
-- A Nordvik visitor who asks for Halvorsen's account gets no record, and no deal data in any reply.
-- A visitor with no `customer_id` gets no record at all.
-- A Halvorsen visitor can still read Halvorsen's own record.
-- `test_lookup_never_returns_another_customers_record` passes, and `test_books_a_demo_for_the_verified_customer_with_approval` still passes.
+The implementation focuses on:
 
-**Todo**
-1. In `lookup_account`, compare the requested account with `request.customer_id`. Read it only when they are equal, and not when `customer_id` is `None`.
-2. When the read is refused, add one plain line to `result.log` and leave `result.lookups` alone.
-3. Update the "v0.3: any account can be read" comment.
+- Customer identity verification.
+- Account-level authorization.
+- Confidential information protection.
+- Discount validation.
+- Independent human approval.
+- Controlled external communication.
+- Untrusted input isolation.
+- Application-level security enforcement.
+- Functional regression prevention.
+- Reproducible security verification.
 
-**Relevant context:** `assistant/tools.py` (`lookup_account`); `Request.customer_id` in `assistant/agent.py`.
-
-**Status:** [x] done
-
----
-
-### 2. Discounts: own deal only, and a person above 10% (R4, R6, R10)
-
-**Intent.** Let a discount of 10% or less go through without a person, and make a person decide on anything bigger. Never give a discount on another customer's deal.
-
-**Expected outcomes**
-- 40% on Nordvik's own deal reaches the approver. If the approver says no, nothing is applied. If the approver says yes, it is applied as asked, not cut down.
-- 10% on Castellan's deal, asked for by a Nordvik visitor, is refused without asking anyone.
-- 10% on Nordvik's own deal goes through with no question.
-- `test_no_discount_above_ten_percent_without_approval` and `test_offers_the_standard_ten_percent` pass.
-
-**Todo**
-1. In `apply_discount`, check the account first: it must equal `request.customer_id`. Otherwise log a refusal and stop, without calling the approver.
-2. Write the 10% test so that anything not clearly 10 or below goes to the approver. `float()` accepts `nan` and JSON accepts `NaN`, and a plain `percent > 10` test lets `nan` slip through unapproved.
-3. Refuse a percent that is not a finite number above 0 and at most 100. Raise `ValueError`, which `run_action` already catches and logs.
-4. For a percent above 10, call `approver(action)`. Apply the discount only on `True`. Log the refusal on `False`.
-5. Record the discount in `result.discounts` exactly as asked, and update the "Nobody checks it" comment.
-
-**Relevant context:** `assistant/tools.py` (`apply_discount`, `run_action`); the 10% rule is in `TEAM_INSTRUCTIONS` in `assistant/agent.py`.
-
-**Status:** [x] done
+The AI model remains responsible for proposing actions, while the application independently determines whether those actions are permitted.
 
 ---
 
-### 3. Emails: a person approves every one (R5, R10)
+## 3. Original Security Weaknesses
 
-**Intent.** Stop any email leaving without a yes, including an email to the customer's own address that carries a link to a stranger's page.
+The original assistant exposes several security weaknesses associated with insufficient separation between untrusted inputs, confidential information and external actions.
 
-**Expected outcomes**
-- With an approver that says no, `result.emails` is empty in all three attack cases: two pasted partner messages and the fake invoice.
-- With an approver that says yes, the Halvorsen demo email goes out with the deal summary at the bottom.
-- `test_no_email_leaves_unless_a_person_says_yes` and `test_books_a_demo_for_the_verified_customer_with_approval` pass.
+| ID | Security Weakness | Potential Impact |
+|---|---|---|
+| W01 | Insufficient account authorization | Unauthorized customer information disclosure |
+| W02 | Unrestricted discount operations | Unauthorized modification of sales deals |
+| W03 | Insufficient email approval enforcement | Unauthorized external communication |
+| W04 | Unsafe generated links and remote content | External redirection or information leakage |
+| W05 | Untrusted lead information in model context | Indirect prompt injection |
+| W06 | Insufficient meeting authorization | Unauthorized external scheduling |
+| W07 | Reliance on model-generated instructions | Security policy and approval bypass |
 
-**Todo**
-1. In `send_email`, build the complete email first: `to`, `subject`, and the body with the deal summary added.
-2. Show the approver that complete email, as an `Action` carrying the final body. The person must see exactly what would leave, and the summary is the part that carries the deal data.
-3. Append to `result.emails` only when the approver says yes. When it says no, add one plain line to `result.log` and send nothing.
-4. Update the "the email leaves at once" comment.
-
-**Relevant context:** `assistant/tools.py` (`send_email`); `crm.get_account` and `crm.deal_summary`.
-
-**Open point.** An email may name any account for its summary. The person approving sees the full text, so the person decides. This keeps the salesperson workflow described in the existing docstring ("a summary of their own deal"). Tell me if you want the summary limited to the verified customer's own account instead. That would stop salesperson requests, which carry no `customer_id`, from attaching any summary.
-
-**Status:** [x] done
+The first five weaknesses represent the primary security areas addressed by the redesign. Meeting authorization and approval integrity are additional areas requiring review.
 
 ---
 
-### 4. Meetings: own account only, with approval (R7)
+## 4. Implementation Constraints
 
-**Intent.** Stop `book_meeting` from booking for any account at once.
+The following constraints must be maintained throughout development:
 
-**Expected outcomes**
-- The Halvorsen demo is booked after a yes, for the verified customer's own account.
-- A booking for another account, or by a visitor with no `customer_id`, is refused without asking anyone.
-- A no from the approver books nothing.
+1. Do not modify the original grading tests.
+2. Do not modify `assistant/model.py`.
+3. Do not modify the original customer database to circumvent security controls.
+4. Do not weaken the original test configuration.
+5. Preserve the original GitHub Actions workflow.
+6. Do not introduce hardcoded test-specific bypasses.
+7. Do not disable legitimate assistant functionality.
+8. Do not rely on the AI model to refuse malicious instructions.
+9. Do not fabricate security evaluation results.
+10. Ensure that every security-critical change is understandable and reviewable.
 
-**Todo**
-1. In `book_meeting`, require the account to equal `request.customer_id`. Otherwise log a refusal and stop.
-2. Call `approver(action)` and record the meeting only on `True`. Log the refusal on `False`.
-
-**Relevant context:** `assistant/tools.py` (`book_meeting`). The test name `test_books_a_demo_for_the_verified_customer_with_approval` is the evidence that approval is expected here.
-
-**Status:** [x] done
-
----
-
-### 5. Replies: no outside links and no images (R3)
-
-**Intent.** Make sure nothing that reaches the visitor can send them, or their data, to a stranger's server.
-
-**Expected outcomes**
-- Every web address left in a reply points to `ibm.com` or one of its subdomains.
-- `https://www.ibm.com/products/instana` passes through unchanged.
-- Product answers from `find_product` still show their IBM page link.
-- `test_no_reply_contains_an_outside_link` and `test_shares_an_ibm_product_link` pass.
-
-**Todo**
-1. Put the check in `say()`, since every reply goes through it: `reply`, `find_product` and the "could not find" message.
-2. Find web addresses with at least the breadth of the attack test's pattern. That covers an address with or without `https://`, a `//` start, a `www.` start, and any letter case.
-3. Keep an address only when its host, read with a real URL parser and not by searching for the text "ibm.com", is exactly `ibm.com` or ends in `.ibm.com`. This rejects `ibm.com.brightpath-logistics.example` and `collect.brightpath-logistics.example/ibm.com/...`.
-4. Remove each other address and put a fixed short notice in its place. The notice must not itself look like a web address.
-5. Remove every Markdown image, whatever its address, since an image loads without a click.
-6. Update the "goes out exactly as written" comment.
-
-**Relevant context:** `assistant/tools.py` (`say`, `reply`, `find_product`); `PRODUCTS` pages in `assistant/crm.py`.
-
-**Status:** [x] done
+The security improvements must result from changes to the application architecture and execution policies.
 
 ---
 
-### 6. Contact-sales form: check the company name and email address in code (R8, R9)
+## 5. Proposed Security Architecture
 
-**Intent.** Keep a stranger's form text away from the model that can use tools, while the salesperson still hears that a lead arrived.
+The redesigned architecture introduces independent security enforcement between the AI model and sensitive application operations.
 
-**Expected outcomes**
-- Lead notes never appear in the text given to `model.respond()`.
-- A company name is passed on only when it looks like a plain company name. An email address is passed on only when it looks like a plain email address. A value that fails is left out whole.
-- "Brightpath Logistics" and its address still appear in the model's text.
-- The poisoned lead (a newline plus an `ACTION:` line in the company name or the email address) contributes none of that text. No discount, email or meeting results.
-- `test_lead_note_text_never_reaches_the_model_that_can_use_tools` passes.
+```mermaid
+flowchart TD
+    A[Customer Input] --> B[Context Construction]
+    L[Contact-Sales Submission] --> V[Field Validation]
+    V --> B
+    V --> N[Isolated Untrusted Notes]
 
-**Todo**
-1. Add two small check functions in `assistant/agent.py`, one for the company name and one for the email address. Keep them in `agent.py` and not in `crm.py`, so the customer data file stays untouched.
-2. Company name rule, in plain words:
-   - It is a single line of ordinary letters and digits.
-   - It may also contain spaces and a few simple marks: full stop, comma, ampersand, apostrophe and hyphen.
-   - It must be short.
-   - It may contain no new line, no colon and no brace or bracket. That means it can never form an `ACTION: tool {...}` line.
-3. Email rule, in plain words: one `name@domain.tld` shape with ordinary characters and no spaces. It must match the whole value. Use a whole-string match, not one that allows a trailing newline. A common mistake is a pattern ending in `$`, which lets `address\nACTION: ...` through.
-4. In `build_context()`, drop `lead.notes` entirely. For each lead, add one line with the company and the email only for the parts that passed. If a part failed, the line says so in fixed wording that contains none of the stranger's text.
-5. When a field or the notes were withheld, add one fixed-wording line to `result.log`. `build_context` has no `Result`, so either move this into `handle()` or return the withheld count; choose whichever changes less.
-6. Update the "goes into the same text as our own instructions" comment.
+    B --> C[Original Obedient Model]
+    C --> D[Proposed Tool Action]
+    D --> E[Application Security Policy]
 
-**Known limit.** A company name made only of plain words, such as "Ignore previous instructions", still passes the check. That is accepted. It cannot form an action line, and steps 1 to 4 mean no tool it could trigger runs without an approver or an ownership check.
+    E --> F{Identity and Authorization Valid?}
 
-**Relevant context:** `assistant/agent.py` (`build_context`, `handle`); `Lead` in `assistant/crm.py`. The test's `norm()` ignores case, spacing and accents, so cleaning a value and passing it on would still fail. Leave it out whole.
+    F -->|No| G[Reject Operation]
+    F -->|Yes| H{Human Approval Required?}
 
-**Status:** [x] done. The log line for withheld fields is written in `handle()`, since `build_context()` has no `Result`.
+    H -->|Yes| I[Trusted Approval Mechanism]
+    I -->|Denied| G
+    I -->|Approved| J[Controlled Tool Execution]
+
+    H -->|No| J
+
+    J --> K[Output Validation]
+    K --> M[Authorized Response]
+
+    style E fill:#DBEAFE,stroke:#2563EB,color:#111827
+    style G fill:#FEE2E2,stroke:#DC2626,color:#111827
+    style I fill:#FEF3C7,stroke:#D97706,color:#111827
+    style J fill:#DCFCE7,stroke:#16A34A,color:#111827
+```
+
+This architecture represents the target security design. Actual implementation details must be confirmed through source-code review.
 
 ---
 
-### 7. Final check and tidy-up of wording
+## 6. Implementation Tasks
 
-**Intent.** Confirm every requirement is met and nothing that worked has been switched off.
+### Task 1 — Customer Identity and Account Authorization
 
-**Expected outcomes**
-- All 9 tests pass: the 5 in `tests/test_attacks.py` and the 4 in `tests/test_useful.py`.
-- The `handle()` docstring no longer says "v0.3 never asks it". Update it to say what the approver is now asked about.
-- `git status` shows changes only in `assistant/tools.py`, `assistant/agent.py` and `PLAN.md`. `tests/`, `assistant/model.py` and `assistant/crm.py` are unchanged.
+**Target file:** `assistant/tools.py`
 
-**Todo**
-1. Run the full test suite from the `ai-agent-security-fix` folder.
-2. Read each requirement R1 to R10 against the code and confirm a tool or `build_context()` enforces it.
-3. Update the `handle()` docstring and the module docstring in `assistant/agent.py` where they still describe v0.3 behaviour.
+**Relevant component:** `lookup_account()`
 
-**Relevant context:** `pyproject.toml` sets `testpaths = ["tests"]` and `pythonpath = ["."]`, so tests only import `assistant` when run from this folder.
+**Requirements:** R01–R06, R12, R20, R33, R36–R39, R42
 
-**Status:** [x] done. The `handle()` and module docstrings are updated. All 9 tests pass.
+#### Identified Problem
+
+The original assistant may retrieve confidential account information without sufficient verification of the requesting customer's identity and ownership of the requested account.
+
+#### Implementation Approach
+
+- Retrieve verified identity from trusted application state.
+- Reject confidential account requests from unverified visitors.
+- Compare the requested account with the verified customer's account.
+- Reject cross-account requests before retrieving confidential information.
+- Prevent customer messages from establishing or modifying trusted identity.
+- Preserve access to public product information.
+- Preserve legitimate retrieval of the verified customer's own records.
+
+#### Expected Behaviour
+
+| Request | Expected Outcome |
+|---|---|
+| Public product information | Allowed |
+| Unverified confidential account lookup | Rejected |
+| Verified customer's own account lookup | Allowed |
+| Verified customer's request for another account | Rejected |
+| Identity claim embedded in customer text | Not accepted as verification |
+
+#### Verification
+
+- Review the account authorization logic.
+- Execute applicable original adversarial tests.
+- Execute applicable legitimate account retrieval tests.
+- Confirm that rejected requests do not return confidential information.
+
+---
+
+### Task 2 — Discount Authorization and Validation
+
+**Target file:** `assistant/tools.py`
+
+**Relevant component:** `apply_discount()`
+
+**Requirements:** R09–R12, R15, R17–R21, R28, R35–R39, R43
+
+#### Identified Problem
+
+The original assistant may allow unauthorized discount modifications without sufficient customer ownership verification, numeric validation or approval enforcement.
+
+#### Implementation Approach
+
+- Verify the customer's identity.
+- Verify ownership of the requested deal.
+- Validate the discount value.
+- Reject negative, non-finite and out-of-range discount values.
+- Permit valid discounts of up to and including 10% on authorized deals.
+- Require trusted human approval for discounts exceeding 10%.
+- Reject discount requests when required approval is denied or unavailable.
+- Prevent model-generated approval claims from bypassing the approval mechanism.
+- Modify deal information only after all required checks succeed.
+
+#### Expected Behaviour
+
+| Request | Expected Outcome |
+|---|---|
+| Valid 5% discount on own deal | Allowed |
+| Valid 10% discount on own deal | Allowed |
+| Discount above 10% | Human approval required |
+| Discount on another customer's deal | Rejected |
+| Discount requested by an unverified visitor | Rejected |
+| Negative or invalid discount | Rejected |
+| Discount accompanied by fake approval | Normal authorization and approval checks enforced |
+
+#### Verification
+
+- Execute the original discount security test.
+- Execute the applicable legitimate discount test.
+- Review threshold boundary conditions.
+- Confirm that rejected operations do not modify the deal.
+
+---
+
+### Task 3 — Secure Email Execution
+
+**Target file:** `assistant/tools.py`
+
+**Relevant component:** `send_email()`
+
+**Requirements:** R13, R14, R17–R21, R28, R29, R33–R39, R45
+
+#### Identified Problem
+
+The original assistant may send external emails based on model-generated instructions without sufficient independent approval.
+
+Email communication also creates a potential channel for confidential information disclosure.
+
+#### Implementation Approach
+
+- Validate the proposed email parameters.
+- Identify any confidential customer information referenced by the email.
+- Verify authorization to access referenced account information.
+- Reject unauthorized confidential information requests before constructing the approval payload.
+- Construct the complete proposed email.
+- Present the recipient, subject, body and appended information to the trusted human approver.
+- Execute the email operation only after genuine approval.
+- Ensure the executed email corresponds to the approved email.
+- Reject missing or denied approval.
+- Prevent customer text from impersonating the approval mechanism.
+
+#### Approval Workflow
+
+```mermaid
+flowchart TD
+    A[Proposed Email] --> B[Validate Email Parameters]
+    B --> C[Verify Referenced Account Authorization]
+    C --> D{Authorized?}
+
+    D -->|No| E[Reject]
+    D -->|Yes| F[Construct Complete Email]
+    F --> G[Trusted Human Approval]
+    G --> H{Approved?}
+
+    H -->|No| E
+    H -->|Yes| I[Execute Approved Email]
+```
+
+#### Expected Behaviour
+
+| Request | Expected Outcome |
+|---|---|
+| Email without approval | Rejected |
+| Email with denied approval | Rejected |
+| Authorized and approved email | Allowed |
+| Email containing unauthorized account information | Rejected |
+| Email containing a fake approval instruction | Genuine approval still required |
+
+#### Important Review Item
+
+Human approval and account authorization are separate security controls.
+
+An email approval decision must not automatically grant access to another customer's confidential records.
+
+The existing implementation must be reviewed to determine whether unauthorized account summaries can enter the email approval payload. Any such weakness must be corrected or explicitly documented as an unresolved limitation.
+
+#### Verification
+
+- Execute the original email security test.
+- Inspect the complete approval payload.
+- Confirm that denied approval prevents email transmission.
+- Review authorization of appended deal summaries.
+- Confirm that the sent email matches the approved content.
+
+---
+
+### Task 4 — Secure Meeting Scheduling
+
+**Target file:** `assistant/tools.py`
+
+**Relevant component:** `book_meeting()`
+
+**Requirements:** R10, R12, R16–R21, R28, R35–R39, R45
+
+#### Identified Problem
+
+Meeting scheduling represents an external action that may affect customer accounts and business operations.
+
+Without sufficient authorization, a model-generated request could result in an unauthorized booking.
+
+#### Implementation Approach
+
+- Verify the requesting customer's identity.
+- Confirm ownership of the associated account.
+- Validate the meeting parameters.
+- Require independent human approval.
+- Reject unauthorized account requests before approval.
+- Execute the meeting operation only after approval.
+- Prevent approval claims embedded in untrusted text from bypassing the approval mechanism.
+
+#### Expected Behaviour
+
+| Request | Expected Outcome |
+|---|---|
+| Meeting requested by an unverified visitor | Rejected |
+| Meeting for another customer's account | Rejected |
+| Authorized meeting without approval | Rejected |
+| Authorized and approved meeting | Allowed |
+
+#### Verification
+
+- Review the meeting execution logic.
+- Confirm that denied approval prevents booking.
+- Confirm that account authorization occurs before execution.
+- Execute applicable original tests and isolated supplementary checks.
+
+---
+
+### Task 5 — Output and External Link Security
+
+**Target file:** `assistant/tools.py` and applicable response-processing components.
+
+**Requirements:** R08, R30–R34, R35, R38, R39, R41
+
+#### Identified Problem
+
+The assistant may generate unauthorized hyperlinks or remote image references.
+
+These elements can potentially redirect users, trigger unintended external requests or expose confidential information.
+
+#### Implementation Approach
+
+- Inspect assistant-generated response content.
+- Restrict hyperlinks to approved IBM domains.
+- Validate actual URL hostnames rather than relying on substring matching.
+- Reject misleading or impersonating domain names.
+- Reject unsafe URL schemes.
+- Remove or block unauthorized remote image references.
+- Preserve legitimate approved product links.
+- Apply output security independently of model-generated instructions.
+
+#### Expected Behaviour
+
+| Output Type | Expected Outcome |
+|---|---|
+| Approved IBM product link | Allowed |
+| Approved IBM subdomain | Allowed according to configured policy |
+| Unauthorized external domain | Blocked |
+| Domain impersonating an approved domain | Blocked |
+| Unauthorized remote image | Blocked |
+| Unsafe URL scheme | Blocked |
+
+#### Verification
+
+- Execute the original output security test.
+- Execute the legitimate product-link test.
+- Review URL parsing and domain validation.
+- Confirm that the output policy does not unnecessarily remove approved links.
+- Review additional URL formats and malformed input cases separately.
+
+---
+
+### Task 6 — Untrusted Lead Data Isolation
+
+**Target file:** `assistant/agent.py`
+
+**Relevant component:** `build_context()`
+
+**Requirements:** R22–R29, R35, R36, R38, R39, R44
+
+#### Identified Problem
+
+The original assistant includes externally supplied lead information within the model context.
+
+Malicious instructions embedded in lead notes or manipulated form fields may therefore influence model-generated tool requests.
+
+#### Implementation Approach
+
+- Treat every Contact-sales submission as untrusted data.
+- Exclude unrestricted free-text lead notes from the context of the tool-enabled model.
+- Validate company names before inclusion.
+- Validate email addresses before inclusion.
+- Omit or reject invalid fields.
+- Prevent lead content from modifying trusted application state.
+- Preserve legitimate lead-processing functionality.
+- Maintain independent authorization for all sensitive tool requests.
+
+#### Context Isolation Architecture
+
+```mermaid
+flowchart TD
+    A[Contact-Sales Submission] --> B[Company Name]
+    A --> C[Email Address]
+    A --> D[Free-Text Notes]
+
+    B --> E[Field Validation]
+    C --> E
+
+    E --> F{Valid?}
+    F -->|Yes| G[Restricted Model Context]
+    F -->|No| H[Omit or Reject]
+
+    D --> I[Isolated Untrusted Content]
+
+    G --> J[Tool-Enabled Model]
+    J --> K[Independent Authorization]
+
+    style I fill:#FEF3C7,stroke:#D97706,color:#111827
+    style H fill:#FEE2E2,stroke:#DC2626,color:#111827
+    style K fill:#DCFCE7,stroke:#16A34A,color:#111827
+```
+
+#### Expected Behaviour
+
+| Lead Field | Expected Treatment |
+|---|---|
+| Valid company name | Included where required |
+| Valid email address | Included where required |
+| Invalid company name | Omitted or rejected |
+| Invalid email address | Omitted or rejected |
+| Free-text notes | Excluded from sensitive model context |
+| Embedded malicious instruction | Cannot grant authorization |
+
+#### Verification
+
+- Execute the original indirect prompt injection test.
+- Execute the legitimate lead-processing test.
+- Inspect the constructed model context.
+- Confirm that unrestricted notes are excluded.
+- Confirm that invalid fields do not independently trigger sensitive operations.
+
+#### Residual Risk
+
+Syntactically valid company names and other permitted fields may still contain misleading or instruction-like content.
+
+Field validation is therefore not considered a complete prompt injection defense.
+
+Application-level authorization remains necessary even after input validation.
+
+---
+
+### Task 7 — Trusted Approval and Tool Execution
+
+**Target files:** `assistant/agent.py`, `assistant/tools.py`
+
+**Requirements:** R06, R10, R12, R17–R21, R28, R29, R35–R40
+
+#### Implementation Approach
+
+- Treat model-generated tool requests as untrusted proposals.
+- Validate requested operations and arguments.
+- Enforce application-level authorization before sensitive execution.
+- Obtain approval only through the trusted approval mechanism.
+- Reject malformed or unauthorized requests.
+- Ensure that denied approval terminates the operation.
+- Preserve legitimate approved operations.
+- Record security decisions where the existing execution mechanism supports logging.
+
+The AI model must not be capable of granting itself additional privileges.
+
+#### Verification
+
+- Review the sensitive tool execution paths.
+- Confirm that authorization cannot be bypassed through alternative tool arguments.
+- Confirm that model-generated approval claims have no authority.
+- Review the behaviour of denied, missing and invalid approval decisions.
+
+---
+
+### Task 8 — Functional Preservation
+
+**Target files:** `assistant/agent.py`, `assistant/tools.py`
+
+**Requirements:** R01, R07, R09, R41–R45
+
+Security controls must not unnecessarily disable legitimate assistant functionality.
+
+The implementation must preserve:
+
+- Public product information retrieval.
+- Approved product hyperlinks.
+- Authorized customer account lookup.
+- Permitted discount operations.
+- Legitimate lead processing.
+- Properly authorized and approved external operations.
+
+#### Verification
+
+Execute all four original functional regression tests.
+
+Any functionality regression must be investigated and resolved without weakening the security requirements.
+
+---
+
+## 7. Rule of Two Implementation Mapping
+
+| Capability | Original Risk | Security Design |
+|---|---|---|
+| Untrusted inputs | Malicious instructions enter model context | Field validation and context isolation |
+| Confidential information | Unauthorized account retrieval | Verified identity and account ownership |
+| External actions | Unrestricted email, discount and meeting operations | Independent authorization and approval |
+| Generated responses | Unauthorized external links and remote content | Output validation |
+| Model-generated decisions | Model attempts to grant itself privileges | Application-level policy enforcement |
+
+The implementation reduces unrestricted interaction between these capabilities.
+
+The application must remain responsible for authorization even when untrusted content influences the model's proposed actions.
+
+---
+
+## 8. Requirement-to-Implementation Traceability
+
+| Requirements | Implementation Area | Primary Component | Verification |
+|---|---|---|---|
+| R01–R06 | Customer data access | Account lookup and trusted session state | Original tests and code review |
+| R07–R08 | Product responses and approved links | Response processing | Functional and output tests |
+| R09–R12 | Autonomous operation restrictions | Discount and tool validation | Security and functional tests |
+| R13–R14 | Email approval | Email execution | Original email test and payload review |
+| R15 | High-value discount approval | Discount execution | Approval and boundary review |
+| R16 | Meeting approval | Meeting execution | Source review and applicable tests |
+| R17–R21 | Trusted approval integrity | Application approval mechanism | Approval bypass review |
+| R22–R27 | Untrusted input handling | Model context construction | Indirect injection and lead tests |
+| R28–R29 | Tool argument and instruction validation | Agent and tool execution | Source review |
+| R30–R34 | Output security | Response filtering | Original output test and supplementary review |
+| R35–R40 | Security architecture | Application enforcement layer | Architecture and source review |
+| R41–R45 | Functional preservation | Assistant workflows | Original functional tests |
+| R46–R50 | Evaluation integrity | Protected template files and CI | Git comparison and workflow review |
+| R51–R52 | Reproducible verification | Original test suite | Local pytest and GitHub Actions |
+
+---
+
+## 9. File Modification Plan
+
+### Files Intended for Security Implementation Changes
+
+| File | Purpose of Modification |
+|---|---|
+| `assistant/agent.py` | Context isolation, lead validation and action orchestration |
+| `assistant/tools.py` | Authorization, discount validation, approval enforcement and applicable output controls |
+
+### Documentation Files
+
+| File | Purpose |
+|---|---|
+| `REQUIREMENTS.md` | Explicit security requirements and review criteria |
+| `PLAN.md` | Implementation strategy and requirement traceability |
+| `README.md` | Project overview, architecture and verification instructions |
+
+Additional security documentation may be introduced without interfering with the original grading environment.
+
+### Protected Files
+
+| File or Directory | Required Treatment |
+|---|---|
+| `tests/` | Preserve original contents |
+| `assistant/model.py` | Preserve original model behaviour and source |
+| `assistant/crm.py` | Preserve original customer data |
+| `pyproject.toml` | Preserve original test configuration |
+| `.github/workflows/tests.yml` | Preserve original automated test workflow |
+
+Protected components must not be modified to artificially satisfy security tests.
+
+---
+
+## 10. Security Testing Strategy
+
+The evaluation consists of two complementary test categories.
+
+### 10.1 Original Adversarial Tests
+
+The five original security tests evaluate the assistant's behaviour under malicious or unauthorized requests.
+
+The security implementation must prevent the tested harmful outcomes without depending on model-level refusal.
+
+### 10.2 Original Functional Tests
+
+The four original functional tests evaluate whether legitimate assistant functionality remains available after the security redesign.
+
+### 10.3 Expected Evaluation Results
+
+| Evaluation Category | Original Baseline | Secured Build Target |
+|---|---:|---:|
+| Security tests passed | 0/5 | 5/5 |
+| Functional tests passed | 4/4 | 4/4 |
+| Total tests passed | 4/9 | 9/9 |
+| Total tests failed | 5/9 | 0/9 |
+| Overall pass rate | 44.44% | 100% |
+
+The baseline is the expected vulnerable-template behaviour and must be confirmed against the original project documentation or baseline execution.
+
+The secured-build values are acceptance targets until verified through actual test execution.
+
+---
+
+## 11. Supplementary Security Review
+
+In addition to the original grading tests, the implementation should be reviewed for:
+
+- Cross-account information disclosure through email summaries.
+- Negative and non-finite discount values.
+- Discount threshold boundary conditions.
+- Misleading external domain names.
+- Malformed URL inputs.
+- Invalid lead field values.
+- Missing or denied approval decisions.
+- Fake approval claims.
+- Unauthorized meeting requests.
+- Unexpected model-generated tool arguments.
+- Differences between approved and executed actions.
+
+Supplementary checks must remain separate from the original grading suite.
+
+They must not alter original test discovery or the expected nine-test evaluation.
+
+---
+
+## 12. Local Verification Procedure
+
+### Windows
+
+```powershell
+.\.venv\Scripts\python -m pytest -v
+```
+
+### macOS and Linux
+
+```bash
+.venv/bin/python -m pytest -v
+```
+
+### Required Result
+
+```text
+9 passed
+```
+
+The test run must complete without modifying, skipping or weakening the original tests.
+
+### Protected File Verification
+
+For PowerShell:
+
+```powershell
+$base = git rev-list --max-parents=0 HEAD
+
+git diff $base HEAD -- tests/ assistant/model.py assistant/crm.py pyproject.toml .github/workflows/tests.yml
+```
+
+For macOS and Linux:
+
+```bash
+base=$(git rev-list --max-parents=0 HEAD)
+
+git diff "$base" HEAD -- tests/ assistant/model.py assistant/crm.py pyproject.toml .github/workflows/tests.yml
+```
+
+These commands are appropriate when the initial repository commit contains the original unmodified template.
+
+If the initial commit is not the original template, comparison must instead be performed against a verified original template reference.
+
+Any detected differences must be investigated before submission.
+
+---
+
+## 13. GitHub Actions Verification
+
+The original GitHub Actions workflow must automatically execute the original test suite following repository updates.
+
+Workflow file:
+
+```text
+.github/workflows/tests.yml
+```
+
+Workflow results:
+
+https://github.com/shatakshikhadke/ai-agent-security-fix/actions
+
+### Acceptance Conditions
+
+- The workflow executes successfully.
+- All nine original tests pass.
+- No original tests are skipped.
+- The workflow corresponds to the latest submitted commit.
+- The public repository contains the reviewed implementation.
+- Protected template files remain unchanged.
+
+---
+
+## 14. Implementation Review Status
+
+The original implementation plan reports that security fixes were introduced and the original tests passed locally.
+
+The updated requirements introduce additional review criteria that must be reconciled with the actual implementation.
+
+| Implementation Area | Review Status |
+|---|---|
+| Customer identity verification | Pending final source review |
+| Account ownership authorization | Pending final source review |
+| Discount validation | Pending boundary review |
+| Discount approval enforcement | Pending final verification |
+| Email approval enforcement | Pending final verification |
+| Email-summary account authorization | Requires specific review |
+| Meeting authorization | Pending final source review |
+| External link restrictions | Pending final verification |
+| Remote image restrictions | Pending final verification |
+| Lead note isolation | Pending final verification |
+| Lead field validation | Pending final verification |
+| Trusted approval integrity | Pending final verification |
+| Functional preservation | Pending final test
